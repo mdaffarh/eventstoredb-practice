@@ -1,0 +1,15 @@
+﻿using Microsoft.EntityFrameworkCore;
+using SharedModels;
+
+namespace ServiceA.Data;
+
+public class AppDbContext : DbContext
+{
+    // Menggunakan model dari SharedModels sebagai tabel
+    public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder options)
+    {
+        options.UseSqlServer("Server=.;Database=DatabaseServiceA;Trusted_Connection=True;TrustServerCertificate=True;");
+    }
+}

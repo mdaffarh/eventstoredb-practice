@@ -1,0 +1,24 @@
+﻿var builder = WebApplication.CreateBuilder(args);
+
+// 1. Tambahkan layanan Controller ke container
+builder.Services.AddControllers();
+
+// (Opsional) Tambahkan Swagger untuk pengujian
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddOpenApi();
+
+var app = builder.Build();
+
+// 2. Aktifkan Swagger jika di lingkungan development
+if (app.Environment.IsDevelopment())
+{
+    app.MapOpenApi();
+}
+
+app.UseHttpsRedirection();
+app.UseAuthorization();
+
+// 3. Map routing ke Controller
+app.MapControllers();
+
+app.Run();

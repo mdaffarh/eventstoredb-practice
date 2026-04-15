@@ -1,0 +1,13 @@
+﻿{
+  "ConnectionStrings": {
+    "DefaultConnection": "Server=localhost,1433;Database=DatabaseServiceA;User Id=sa;Password=YourStrongPassword123!;TrustServerCertificate=True;Encrypt=False;",
+    //"DefaultConnection": "Server=DESKTOP-3I1NMNU;Database=DatabaseServiceA;Trusted_Connection=True;TrustServerCertificate=True;",
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*"
+}

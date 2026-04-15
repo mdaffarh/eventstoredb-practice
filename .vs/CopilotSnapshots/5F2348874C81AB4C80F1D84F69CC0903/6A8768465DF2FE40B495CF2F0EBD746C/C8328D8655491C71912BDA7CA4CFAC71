@@ -1,0 +1,59 @@
+﻿using Microsoft.AspNetCore.Mvc;
+using RabbitMQ.Client;
+using System.Text;
+using System.Text.Json;
+using SharedModels;
+using Microsoft.EntityFrameworkCore;
+
+namespace ServiceA.Controllers;
+
+[ApiController]
+[Route("customers")]
+public class CustomerController : ControllerBase
+{
+    private readonly ServiceA.Data.AppDbContext _db;
+    private readonly IConfiguration _configuration;
+
+    public CustomerController(ServiceA.Data.AppDbContext db, IConfiguration configuration)
+    {
+        _db = db;
+        _configuration = configuration;
+    }
+
+    [HttpPost]
+    public IActionResult Create(CustomerCreated customer)
+    {
+        var rabbitSection = _configuration.GetSection("RabbitMQ");
+        var exchangeName = rabbitSection["ExchangeName"] ?? "customer_fanout";
+
+        var factory = new ConnectionFactory()
+        {
+            HostName = rabbitSection["HostName"] ?? "localhost",
+            Port = rabbitSection.GetValue<int?>("Port") ?? AmqpTcpEndpoint.UseDefaultPort,
+            UserName = rabbitSection["UserName"] ?? ConnectionFactory.DefaultUser,
+            Password = rabbitSection["Password"] ?? ConnectionFactory.DefaultPass
+        };
+
+        using var connection = factory.CreateConnection();
+        using var channel = connection.CreateModel();
+
+        // create a fanout exchange
+        channel.ExchangeDeclare(exchange: exchangeName, type: ExchangeType.Fanout);
+
+        var json = JsonSerializer.Serialize(customer);
+        var body = Encoding.UTF8.GetBytes(json);
+
+        // publish data to message broker
+        channel.BasicPublish(exchange: exchangeName, routingKey: "", basicProperties: null, body: body);
+
+        return Accepted();
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> GetCustomers()
+    {
+        // get customers from db
+        var list = await _db.Customers.ToListAsync();
+        return Ok(list);
+    }
+}

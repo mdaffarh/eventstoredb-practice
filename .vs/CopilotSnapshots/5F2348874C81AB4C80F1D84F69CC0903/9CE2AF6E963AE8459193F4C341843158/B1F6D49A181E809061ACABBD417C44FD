@@ -1,0 +1,75 @@
+﻿using RabbitMQ.Client;
+using RabbitMQ.Client.Events;
+using System.Text;
+using System.Text.Json;
+using SharedModels;
+using ServiceB.Data;
+
+namespace ServiceB.Workers;
+
+public class CustomerConsumerB : BackgroundService
+{
+    // Kita menggunakan IServiceProvider untuk menangani lifecycle DbContext yang asinkron
+    private readonly IServiceProvider _serviceProvider;
+
+    public CustomerConsumerB(IServiceProvider serviceProvider)
+    {
+        _serviceProvider = serviceProvider;
+    }
+
+    protected override Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var factory = new ConnectionFactory() { HostName = "localhost" };
+        var connection = factory.CreateConnection();
+        var channel = connection.CreateModel();
+
+        // Pastikan exchange dibuat sebelum di-bind
+        channel.ExchangeDeclare(exchange: "customer_fanout", type: ExchangeType.Fanout);
+
+        channel.QueueDeclare(queue: "ServiceB_Queue", durable: true, false, false, null);
+        channel.QueueBind(queue: "ServiceB_Queue", exchange: "customer_fanout", routingKey: "");
+
+        var consumer = new EventingBasicConsumer(channel);
+
+        consumer.Received += async (model, ea) =>
+        {
+            try
+            {
+                var body = ea.Body.ToArray();
+                var message = Encoding.UTF8.GetString(body);
+                var customer = JsonSerializer.Deserialize<CustomerCreated>(message);
+
+                if (customer != null)
+                {
+                    // Membuat scope agar DbContext tidak tabrakan (thread-safe)
+                    using var scope = _serviceProvider.CreateScope();
+
+                    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+                    await db.Database.EnsureCreatedAsync();
+
+                    // save only id and name
+                    var customerToSave = new CustomerCreated
+                    {
+                        Id = customer.Id,
+                        Name = customer.Name,
+                        Email = "" // Kosongkan email di Service B
+                    };
+
+                    db.Customers.Add(customerToSave);
+                    await db.SaveChangesAsync();
+
+                    Console.WriteLine($"[Service B] Data Berhasil Disimpan: {customer.Name}");
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[Critical Error] Gagal memproses pesan: {ex.Message}");
+            }
+        };
+
+        channel.BasicConsume(queue: "ServiceB_Queue", autoAck: true, consumer: consumer);
+
+        return Task.CompletedTask;
+    }
+}

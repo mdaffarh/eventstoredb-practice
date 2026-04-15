@@ -1,0 +1,104 @@
+﻿using System.Text.Json;
+using EventStore.ClientAPI;
+using SharedModels;
+using ServiceA.Contracts;
+
+namespace ServiceA.EventSourcing;
+
+public class CustomerEventStore
+{
+    private const string CustomerStreamName = "customers";
+    private readonly string _eventStoreConnectionString;
+
+    public CustomerEventStore(IConfiguration configuration)
+    {
+        _eventStoreConnectionString = configuration.GetSection("EventStore")["ConnectionString"]
+            ?? "tcp://admin:changeit@localhost:1113";
+    }
+
+    // Create a fresh connection per operation to avoid using a disposed shared connection.
+    private async Task<IEventStoreConnection> CreateConnectionAsync()
+    {
+        var connection = EventStoreConnection.Create(new Uri(_eventStoreConnectionString));
+        await connection.ConnectAsync();
+        return connection;
+    }
+
+    public async Task AppendCustomerCreatedAsync(CreateCustomerRequest request, CancellationToken cancellationToken = default)
+    {
+        using var eventStoreConnection = await CreateConnectionAsync();
+
+        var customerCreatedEvent = new CustomerCreatedEvent
+        {
+            Name = request.Name,
+            Email = request.Email,
+            OccurredAtUtc = DateTime.UtcNow
+        };
+
+        var eventData = new EventData(
+            Guid.NewGuid(),
+            nameof(CustomerCreated),
+            isJson: true,
+            data: JsonSerializer.SerializeToUtf8Bytes(customerCreatedEvent),
+            metadata: null);
+
+        await eventStoreConnection.AppendToStreamAsync(
+            CustomerStreamName,
+            ExpectedVersion.Any,
+            eventData);
+    }
+
+    public async Task<IReadOnlyList<CustomerCreated>> GetCustomersAsync(CancellationToken cancellationToken = default)
+    {
+        using var eventStoreConnection = await CreateConnectionAsync();
+
+        var customers = new List<CustomerCreated>();
+        long nextEventNumber = StreamPosition.Start;
+        var index = 1;
+
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            var eventSlice = await eventStoreConnection.ReadStreamEventsForwardAsync(
+                CustomerStreamName,
+                nextEventNumber,
+                200,
+                false);
+
+            if (eventSlice.Status == SliceReadStatus.StreamNotFound)
+            {
+                break;
+            }
+
+            foreach (var resolvedEvent in eventSlice.Events)
+            {
+                if (resolvedEvent.Event.EventType != nameof(CustomerCreated))
+                {
+                    continue;
+                }
+
+                var eventData = JsonSerializer.Deserialize<CustomerCreatedEvent>(resolvedEvent.Event.Data);
+                if (eventData is null)
+                {
+                    continue;
+                }
+
+                // Project event stream into current read model shape.
+                customers.Add(new CustomerCreated
+                {
+                    Id = index++,
+                    Name = eventData.Name,
+                    Email = eventData.Email
+                });
+            }
+
+            if (eventSlice.IsEndOfStream)
+            {
+                break;
+            }
+
+            nextEventNumber = eventSlice.NextEventNumber;
+        }
+
+        return customers;
+    }
+}

@@ -1,0 +1,14 @@
+﻿using Microsoft.EntityFrameworkCore;
+using SharedModels;
+
+namespace ServiceB.Data;
+
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    // using shared models
+    public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
+}

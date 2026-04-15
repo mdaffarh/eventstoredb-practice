@@ -1,0 +1,74 @@
+﻿using System.Text.Json;
+using EventStore.Client;
+using SharedModels;
+using ServiceA.Contracts;
+
+namespace ServiceA.EventSourcing;
+
+public class CustomerEventStore
+{
+    private const string CustomerStreamName = "customers";
+    private readonly EventStoreClient _eventStoreClient;
+
+    public CustomerEventStore(EventStoreClient eventStoreClient)
+    {
+        _eventStoreClient = eventStoreClient;
+    }
+
+    public async Task AppendCustomerCreatedAsync(CreateCustomerRequest request, CancellationToken cancellationToken = default)
+    {
+        var customerCreatedEvent = new CustomerCreatedEvent
+        {
+            Name = request.Name,
+            Email = request.Email,
+            OccurredAtUtc = DateTime.UtcNow
+        };
+
+        var eventData = new EventData(
+            Uuid.NewUuid(),
+            nameof(CustomerCreated),
+            JsonSerializer.SerializeToUtf8Bytes(customerCreatedEvent));
+
+        await _eventStoreClient.AppendToStreamAsync(
+            CustomerStreamName,
+            StreamState.Any,
+            [eventData],
+            cancellationToken: cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<CustomerCreated>> GetCustomersAsync(CancellationToken cancellationToken = default)
+    {
+        var customers = new List<CustomerCreated>();
+        var eventStream = _eventStoreClient.ReadStreamAsync(
+            Direction.Forwards,
+            CustomerStreamName,
+            StreamPosition.Start,
+            cancellationToken: cancellationToken);
+
+        var index = 1;
+
+        await foreach (var resolvedEvent in eventStream)
+        {
+            if (resolvedEvent.Event.EventType != nameof(CustomerCreated))
+            {
+                continue;
+            }
+
+            var eventData = JsonSerializer.Deserialize<CustomerCreatedEvent>(resolvedEvent.Event.Data.Span);
+            if (eventData is null)
+            {
+                continue;
+            }
+
+            // Project event stream into current read model shape.
+            customers.Add(new CustomerCreated
+            {
+                Id = index++,
+                Name = eventData.Name,
+                Email = eventData.Email
+            });
+        }
+
+        return customers;
+    }
+}

@@ -1,0 +1,47 @@
+﻿using Microsoft.AspNetCore.Mvc;
+using RabbitMQ.Client;
+using System.Text;
+using System.Text.Json;
+using SharedModels;
+using Microsoft.EntityFrameworkCore;
+
+namespace ServiceA.Controllers;
+
+[ApiController]
+[Route("customers")]
+public class CustomerController : ControllerBase
+{
+    private readonly ServiceA.Data.AppDbContext _db;
+
+    public CustomerController(ServiceA.Data.AppDbContext db)
+    {
+        _db = db;
+    }
+
+    [HttpPost]
+    public IActionResult Create(CustomerCreated customer)
+    {
+        // Penentuan HostName dibahas di poin bawah
+        var factory = new ConnectionFactory() { HostName = "localhost" };
+
+        using var connection = factory.CreateConnection();
+        using var channel = connection.CreateModel();
+
+        //channel.QueueDeclare(queue: "CustomerCreatedQueue", durable: true, exclusive: false, autoDelete: false);
+        channel.ExchangeDeclare(exchange: "customer_fanout", type: ExchangeType.Fanout);
+
+        var json = JsonSerializer.Serialize(customer);
+        var body = Encoding.UTF8.GetBytes(json);
+
+        channel.BasicPublish(exchange: "customer_fanout", routingKey: "", basicProperties: null, body: body);
+
+        return Accepted();
+    }
+
+    [HttpGet]
+    public async Task<IActionResult> GetCustomers()
+    {
+        var list = await _db.Customers.ToListAsync();
+        return Ok(list);
+    }
+}

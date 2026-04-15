@@ -1,0 +1,18 @@
+﻿using Microsoft.EntityFrameworkCore;
+using SharedModels;
+
+namespace ServiceB.Data;
+
+public class AppDbContext : DbContext
+{
+    // Menggunakan model dari SharedModels sebagai tabel
+    public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
+
+    protected override void OnConfiguring(DbContextOptionsBuilder options)
+    {
+        // docker   
+        //options.UseSqlServer("Server=localhost;Database=DatabaseServiceB;User Id=sa;Password=YourStrongPassword123!;TrustServerCertificate=True;");
+        // local
+        options.UseSqlServer("Server=.;Database=DatabaseServiceB;Trusted_Connection=True;TrustServerCertificate=True;");
+    }
+}

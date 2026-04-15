@@ -1,0 +1,31 @@
+﻿{
+  "ConnectionStrings": {
+    "DefaultConnection": "Server=localhost,1433;Database=DatabaseServiceA;User Id=sa;Password=YourStrongPassword123!;TrustServerCertificate=True;Encrypt=False;"
+  },
+  "RabbitMQ": {
+    "HostName": "localhost",
+    "Port": 5672,
+    "UserName": "guest",
+    "Password": "guest",
+    "ExchangeName": "customer_fanout",
+    "QueueName": "ServiceA_Queue",
+    "RetryCount": 3,
+    "RetryDelayMs": 1000
+  },
+  "Outbox": {
+    "PollIntervalMs": 2000,
+    "BatchSize": 20
+  },
+  "EventStore": {
+    "ConnectionString": "tcp://admin:changeit@localhost:1113",
+    "RetryCount": 3,
+    "RetryDelayMs": 1000
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  },
+  "AllowedHosts": "*"
+}

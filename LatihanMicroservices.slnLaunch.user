@@ -1,0 +1,16 @@
+[
+  {
+    "Name": "New Profile",
+    "Projects": [
+      {
+        "Path": "ServiceA\\ServiceA.csproj",
+        "Action": "Start",
+        "DebugTarget": "http"
+      },
+      {
+        "Path": "ServiceB\\ServiceB.csproj",
+        "Action": "Start"
+      }
+    ]
+  }
+]

@@ -1,0 +1,45 @@
+﻿using Microsoft.OpenApi;
+using Microsoft.EntityFrameworkCore;
+using ServiceA.Data;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// 1. Tambahkan layanan ke container
+builder.Services.AddControllers();
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")));
+
+// Gunakan AddSwaggerGen dari Swashbuckle
+builder.Services.AddSwaggerGen(options =>
+{
+    options.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Service A API",
+        Version = "v1"
+    });
+});
+
+var app = builder.Build();
+
+// 2. Konfigurasi Middleware
+if (app.Environment.IsDevelopment())
+{
+    // Mengaktifkan generator JSON Swagger
+    app.UseSwagger();
+
+    // Mengaktifkan Swagger UI (default di /swagger)
+    app.UseSwaggerUI(options =>
+    {
+        options.SwaggerEndpoint("/swagger/v1/swagger.json", "v1");
+        options.RoutePrefix = "swagger"; // Bisa dikosongkan jika ingin jadi root ""
+    });
+}
+
+app.UseHttpsRedirection();
+app.UseAuthorization();
+
+// 3. Map routing ke Controller
+app.MapControllers();
+
+app.Run();

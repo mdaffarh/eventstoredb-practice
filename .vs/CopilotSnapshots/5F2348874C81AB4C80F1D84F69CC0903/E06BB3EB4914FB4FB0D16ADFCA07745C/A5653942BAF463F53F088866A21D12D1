@@ -1,0 +1,9 @@
+﻿using ServiceB.Data;
+using ServiceB.Workers;
+
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddDbContext<AppDbContext>();
+builder.Services.AddHostedService<CustomerConsumerB>();
+
+var host = builder.Build();
+host.Run();
