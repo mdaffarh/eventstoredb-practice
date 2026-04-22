@@ -1,0 +1,51 @@
+﻿using Microsoft.EntityFrameworkCore;
+using SharedModels;
+
+namespace ServiceB.Data;
+
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options)
+    {
+    }
+
+    // using shared models
+    public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
+    public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
+    public DbSet<PersistentSubCustomer> PersistentSubCustomers => Set<PersistentSubCustomer>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        modelBuilder.Entity<CustomerCreated>(entity =>
+        {
+            // Unique stable id for cross-service update matching.
+            entity.HasIndex(x => x.CustomerId).IsUnique();
+        });
+
+        modelBuilder.Entity<ProcessedMessage>(entity =>
+        {
+            entity.ToTable("ProcessedMessages");
+            entity.HasKey(x => x.Id);
+            // Unique EventId enforces idempotency at database level.
+            entity.HasIndex(x => x.EventId).IsUnique();
+            entity.Property(x => x.EventId).IsRequired();
+            entity.Property(x => x.ProcessedAtUtc).IsRequired();
+        });
+
+        modelBuilder.Entity<PersistentSubCustomer>(entity =>
+        {
+            entity.ToTable("PersistentSubCustomers");
+            entity.HasKey(x => x.Id);
+            // Dedicated projection table for persistent subscription replay demo.
+            entity.HasIndex(x => x.CustomerId).IsUnique();
+            entity.Property(x => x.CustomerId).IsRequired();
+            entity.Property(x => x.Name).IsRequired();
+            entity.Property(x => x.Email).IsRequired();
+            entity.Property(x => x.LastEventType).IsRequired();
+            entity.Property(x => x.LastEventNumber).IsRequired();
+            entity.Property(x => x.UpdatedAtUtc).IsRequired();
+        });
+    }
+}

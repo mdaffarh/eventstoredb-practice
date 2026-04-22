@@ -1,0 +1,59 @@
+﻿using ServiceB.Data;
+using ServiceB.Workers;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
+using HealthChecks.UI.Client;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Add services
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        sqlOptions =>
+        {
+            // Retry transient SQL failures (network hiccup, temporary unavailable, etc.)
+            sqlOptions.EnableRetryOnFailure(
+                maxRetryCount: 5,
+                maxRetryDelay: TimeSpan.FromSeconds(10),
+                errorNumbersToAdd: null);
+        }));
+
+// Health Checks
+builder.Services.AddHealthChecks()
+    .AddSqlServer(builder.Configuration.GetConnectionString("DefaultConnection")!, name: "sqlserver")
+    .AddRabbitMQ(setup =>
+    {
+        var rabbitSection = builder.Configuration.GetSection("RabbitMQ");
+        setup.HostName = rabbitSection["HostName"] ?? "localhost";
+        setup.Port = rabbitSection.GetValue<int?>("Port") ?? 5672;
+        setup.UserName = rabbitSection["UserName"] ?? "guest";
+        setup.Password = rabbitSection["Password"] ?? "guest";
+    }, name: "rabbitmq");
+
+builder.Services.AddHostedService<CustomerConsumerB>();
+
+var app = builder.Build();
+
+// Ensure database schema is ready before worker consumes messages.
+using (var scope = app.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    db.Database.EnsureCreated();
+
+    db.Database.ExecuteSqlRaw(@"
+IF COL_LENGTH('Customers', 'CustomerId') IS NULL
+BEGIN
+    ALTER TABLE [Customers]
+    ADD [CustomerId] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_Customers_CustomerId] DEFAULT NEWID();
+END");
+}
+
+// Health Check Endpoint
+app.MapHealthChecks("/health", new HealthCheckOptions
+{
+    Predicate = _ => true,
+    ResponseWriter = UIResponseWriter.WriteHealthCheckUIResponse
+});
+
+app.Run();

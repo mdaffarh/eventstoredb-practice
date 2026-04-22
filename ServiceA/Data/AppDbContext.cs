@@ -11,7 +11,7 @@ public class AppDbContext : DbContext
 
     // using shared models
     public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
-    public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+    public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -23,13 +23,14 @@ public class AppDbContext : DbContext
             entity.HasIndex(x => x.CustomerId).IsUnique();
         });
 
-        modelBuilder.Entity<OutboxMessage>(entity =>
+        modelBuilder.Entity<ProcessedMessage>(entity =>
         {
-            entity.ToTable("OutboxMessages");
+            entity.ToTable("ProcessedMessages");
             entity.HasKey(x => x.Id);
-            entity.Property(x => x.EventType).IsRequired();
-            entity.Property(x => x.Payload).IsRequired();
-            entity.Property(x => x.CreatedAt).IsRequired();
+            // Unique EventId enforces idempotency at database level.
+            entity.HasIndex(x => x.EventId).IsUnique();
+            entity.Property(x => x.EventId).IsRequired();
+            entity.Property(x => x.ProcessedAtUtc).IsRequired();
         });
     }
 }

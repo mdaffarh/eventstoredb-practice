@@ -1,0 +1,41 @@
+﻿using ServiceB.Data;
+using ServiceB.Workers;
+using Microsoft.EntityFrameworkCore;
+
+// add services
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        sqlOptions =>
+        {
+            // Retry transient SQL failures (network hiccup, temporary unavailable, etc.)
+            sqlOptions.EnableRetryOnFailure(
+                maxRetryCount: 5,
+                maxRetryDelay: TimeSpan.FromSeconds(10),
+                errorNumbersToAdd: null);
+        }));
+
+// RabbitMQ consumer is optional for separate integration use-cases, not for the same read model.
+if (builder.Configuration.GetValue<bool?>("RabbitMQ:EnableReadModelConsumer") ?? false)
+{
+    builder.Services.AddHostedService<CustomerConsumerB>();
+}
+
+// Best-practice projection path: build read model from EventStore persistent subscription.
+if (builder.Configuration.GetValue<bool?>("EventStoreReadModel:Enabled") ?? true)
+{
+    builder.Services.AddHostedService<EventStorePersistentSubscriptionDemoWorker>();
+}
+
+var host = builder.Build();
+
+// Ensure database schema is ready before worker consumes messages.
+using (var scope = host.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    // Apply EF Core migrations instead of using raw SQL schema patches.
+    db.Database.Migrate();
+}
+
+host.Run();

@@ -1,0 +1,36 @@
+﻿{
+  "ConnectionStrings": {
+    "DefaultConnection": "Server=localhost,1433;Database=DatabaseServiceB;User Id=sa;Password=YourStrongPassword123!;TrustServerCertificate=True;Encrypt=False;"
+  },
+  "RabbitMQ": {
+    "HostName": "localhost",
+    "Port": 5672,
+    "UserName": "guest",
+    "Password": "guest",
+    "ExchangeName": "customer_fanout",
+    "QueueName": "ServiceB_Queue",
+    "EnableReadModelConsumer": false,
+    "RetryCount": 3,
+    "RetryDelayMs": 1000
+  },
+  "EventStore": {
+    "ConnectionString": "esdb://admin:changeit@localhost:2113?tls=false",
+    "RetryCount": 3,
+    "RetryDelayMs": 1000,
+    "ConnectTimeoutMs": 3000
+  },
+  "EventStoreReadModel": {
+    "Enabled": true,
+    "Stream": "customers",
+    "GroupName": "serviceb-customers-readmodel",
+    "AutoCreateGroup": true,
+    "MaxRetryBeforePark": 5
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.Hosting.Lifetime": "Information",
+      "Microsoft.EntityFrameworkCore.Database.Command": "Warning"
+    }
+  }
+}

@@ -9,3 +9,4 @@ C:\Users\Naksu\source\repos\LatihanMicroservices\SharedModels\obj\Debug\net10.0\
 C:\Users\Naksu\source\repos\LatihanMicroservices\SharedModels\obj\Debug\net10.0\refint\SharedModels.dll
 C:\Users\Naksu\source\repos\LatihanMicroservices\SharedModels\obj\Debug\net10.0\SharedModels.pdb
 C:\Users\Naksu\source\repos\LatihanMicroservices\SharedModels\obj\Debug\net10.0\ref\SharedModels.dll
+C:\Users\Naksu\source\repos\LatihanMicroservices\SharedModels\obj\Debug\net10.0\SharedModels.sourcelink.json

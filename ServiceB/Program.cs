@@ -15,7 +15,18 @@ builder.Services.AddDbContext<AppDbContext>(options =>
                 maxRetryDelay: TimeSpan.FromSeconds(10),
                 errorNumbersToAdd: null);
         }));
-builder.Services.AddHostedService<CustomerConsumerB>();
+
+// Best-practice projection path: build read model from EventStore persistent subscription.
+if (builder.Configuration.GetValue<bool?>("EventStoreReadModel:Enabled") ?? true)
+{
+    builder.Services.AddHostedService<EventStoreReadModelProjectionWorker>();
+}
+
+// Command worker listens for rebuild requests emitted by ServiceA endpoint.
+if (builder.Configuration.GetValue<bool?>("ReadModelRebuildCommands:Enabled") ?? true)
+{
+    builder.Services.AddHostedService<ReadModelRebuildCommandWorker>();
+}
 
 var host = builder.Build();
 
@@ -23,14 +34,8 @@ var host = builder.Build();
 using (var scope = host.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
-
-    db.Database.ExecuteSqlRaw(@"
-IF COL_LENGTH('Customers', 'CustomerId') IS NULL
-BEGIN
-    ALTER TABLE [Customers]
-    ADD [CustomerId] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_Customers_CustomerId] DEFAULT NEWID();
-END");
+    // Apply EF Core migrations instead of using raw SQL schema patches.
+    db.Database.Migrate();
 }
 
 host.Run();

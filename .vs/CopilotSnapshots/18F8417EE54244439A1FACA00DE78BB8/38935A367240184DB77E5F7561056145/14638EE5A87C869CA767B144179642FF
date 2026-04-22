@@ -1,0 +1,15 @@
+﻿{
+  "EventStoreReadModel": {
+    "Enabled": true,
+    "Stream": "customers",
+    "GroupName": "servicea-customers-readmodel",
+    "AutoCreateGroup": true,
+    "MaxRetryBeforePark": 3
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.AspNetCore": "Warning"
+    }
+  }
+}

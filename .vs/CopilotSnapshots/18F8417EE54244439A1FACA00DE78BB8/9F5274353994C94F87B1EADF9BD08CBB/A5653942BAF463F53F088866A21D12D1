@@ -1,0 +1,36 @@
+﻿using ServiceB.Data;
+using ServiceB.Workers;
+using Microsoft.EntityFrameworkCore;
+
+// add services
+var builder = Host.CreateApplicationBuilder(args);
+builder.Services.AddDbContext<AppDbContext>(options =>
+    options.UseSqlServer(
+        builder.Configuration.GetConnectionString("DefaultConnection"),
+        sqlOptions =>
+        {
+            // Retry transient SQL failures (network hiccup, temporary unavailable, etc.)
+            sqlOptions.EnableRetryOnFailure(
+                maxRetryCount: 5,
+                maxRetryDelay: TimeSpan.FromSeconds(10),
+                errorNumbersToAdd: null);
+        }));
+builder.Services.AddHostedService<CustomerConsumerB>();
+
+// Demo worker for EventStoreDB persistent subscription parked/replay flow.
+if (builder.Configuration.GetValue<bool?>("DemoPersistentSubscription:Enabled") ?? false)
+{
+    builder.Services.AddHostedService<EventStorePersistentSubscriptionDemoWorker>();
+}
+
+var host = builder.Build();
+
+// Ensure database schema is ready before worker consumes messages.
+using (var scope = host.Services.CreateScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    // Apply EF Core migrations instead of using raw SQL schema patches.
+    db.Database.Migrate();
+}
+
+host.Run();

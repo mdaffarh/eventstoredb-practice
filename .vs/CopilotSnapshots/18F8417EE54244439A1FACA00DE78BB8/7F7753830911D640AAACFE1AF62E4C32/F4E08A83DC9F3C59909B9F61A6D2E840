@@ -1,0 +1,16 @@
+﻿{
+  "DemoPersistentSubscription": {
+    "Enabled": true,
+    "Stream": "customers",
+    "GroupName": "demo-parked",
+    "AutoCreateGroup": true,
+    "WriteProjectionTable": true,
+    "MaxRetryBeforePark": 3
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.Hosting.Lifetime": "Information"
+    }
+  }
+}

@@ -1,0 +1,338 @@
+﻿using System.Net;
+using System.Net.Mail;
+using System.Text;
+using System.Text.Json;
+using System.Collections.Concurrent;
+using EventStore.ClientAPI;
+using EventStore.ClientAPI.SystemData;
+using SharedModels;
+
+namespace ServiceB.Workers;
+
+public class EventStorePersistentSubscriptionDemoWorker : BackgroundService
+{
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<EventStorePersistentSubscriptionDemoWorker> _logger;
+    private readonly ConcurrentDictionary<string, int> _retryAttempts = new();
+
+    public EventStorePersistentSubscriptionDemoWorker(
+        IConfiguration configuration,
+        ILogger<EventStorePersistentSubscriptionDemoWorker> logger)
+    {
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var eventStoreSection = _configuration.GetSection("EventStore");
+        var connectionString = eventStoreSection["ConnectionString"] ?? "tcp://admin:changeit@localhost:1113";
+        var retryCount = eventStoreSection.GetValue<int?>("RetryCount") ?? 3;
+        var retryDelayMs = eventStoreSection.GetValue<int?>("RetryDelayMs") ?? 1000;
+        var connectTimeoutMs = eventStoreSection.GetValue<int?>("ConnectTimeoutMs") ?? 3000;
+        var credentials = CreateUserCredentials(connectionString);
+
+        var demoSection = _configuration.GetSection("DemoPersistentSubscription");
+        var streamName = demoSection["Stream"] ?? "customers";
+        var groupName = demoSection["GroupName"] ?? "demo-parked";
+        var autoCreateGroup = demoSection.GetValue<bool?>("AutoCreateGroup") ?? true;
+        var maxRetryBeforePark = demoSection.GetValue<int?>("MaxRetryBeforePark") ?? 5;
+        var transientFailureDomain = demoSection["TransientFailureDomain"] ?? "transient.local";
+        var transientFailureCount = demoSection.GetValue<int?>("TransientFailureCount") ?? 2;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            IEventStoreConnection? connection = null;
+
+            try
+            {
+                // Build EventStoreDB connection with retry-friendly settings for demo resilience.
+                connection = await CreateConnectionAsync(connectionString, connectTimeoutMs, stoppingToken);
+
+                // Ensure demo subscription group exists to avoid manual setup errors.
+                if (autoCreateGroup)
+                {
+                    await EnsurePersistentSubscriptionGroupExistsAsync(connection, streamName, groupName, credentials);
+                }
+
+                var droppedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // Connect to an existing persistent subscription group (created in EventStoreDB UI).
+                await connection.ConnectToPersistentSubscriptionAsync(
+                    streamName,
+                    groupName,
+                    async (subscription, resolvedEvent, _) =>
+                    {
+                        await HandleEventAsync(subscription, resolvedEvent, maxRetryBeforePark, transientFailureDomain, transientFailureCount);
+                    },
+                    (subscription, reason, exception) =>
+                    {
+                        _logger.LogWarning(exception, "Persistent subscription dropped. Stream: {Stream}, Group: {Group}, Reason: {Reason}", streamName, groupName, reason);
+                        droppedTcs.TrySetResult();
+                    },
+                    autoAck: false);
+
+                _logger.LogInformation(
+                    "Persistent subscription connected. Stream: {Stream}, Group: {Group}, MaxRetryBeforePark: {MaxRetryBeforePark}, TransientFailureDomain: {TransientFailureDomain}",
+                    streamName,
+                    groupName,
+                    maxRetryBeforePark,
+                    transientFailureDomain);
+
+                // Keep running until cancellation or subscription drop, then reconnect automatically.
+                await Task.WhenAny(droppedTcs.Task, Task.Delay(Timeout.Infinite, stoppingToken));
+            }
+            catch (ArgumentException ex) when (ex.Message.Contains("Subscription not found", StringComparison.OrdinalIgnoreCase))
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Persistent subscription group not found. Stream: {Stream}, Group: {Group}. Create it in EventStoreDB UI or enable DemoPersistentSubscription:AutoCreateGroup.",
+                    streamName,
+                    groupName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Persistent subscription connection failed. Retrying in {RetryDelayMs} ms", retryDelayMs);
+            }
+            finally
+            {
+                // Always close connection cleanly before retry/reconnect cycle.
+                connection?.Close();
+                connection?.Dispose();
+            }
+
+            if (!stoppingToken.IsCancellationRequested)
+            {
+                await Task.Delay(retryDelayMs, stoppingToken);
+            }
+        }
+    }
+
+    private async Task<IEventStoreConnection> CreateConnectionAsync(string connectionString, int connectTimeoutMs, CancellationToken cancellationToken)
+    {
+        var eventStoreUri = new Uri(connectionString);
+        var userInfo = eventStoreUri.UserInfo?.Split(':', 2);
+        var userName = userInfo is { Length: > 0 } && !string.IsNullOrWhiteSpace(userInfo[0])
+            ? Uri.UnescapeDataString(userInfo[0])
+            : "admin";
+        var password = userInfo is { Length: > 1 }
+            ? Uri.UnescapeDataString(userInfo[1])
+            : "changeit";
+
+        var connectionSettings = ConnectionSettings.Create()
+            .DisableTls()
+            .DisableServerCertificateValidation()
+            .SetDefaultUserCredentials(new UserCredentials(userName, password))
+            .KeepReconnecting()
+            .KeepRetrying();
+
+        // Prefer IPv4 loopback for localhost to avoid slow IPv6 DNS/connect path in local demo setup.
+        var ipAddress = string.Equals(eventStoreUri.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+            ? IPAddress.Loopback
+            : Dns.GetHostAddresses(eventStoreUri.Host).First();
+
+        var endPoint = new IPEndPoint(ipAddress, eventStoreUri.Port > 0 ? eventStoreUri.Port : 1113);
+        var connection = EventStoreConnection.Create(
+            connectionSettings,
+            endPoint,
+            connectionName: $"ServiceB-PersistentSub-{Guid.NewGuid()}");
+
+        var connectTask = connection.ConnectAsync();
+        var timeoutTask = Task.Delay(connectTimeoutMs, cancellationToken);
+
+        if (await Task.WhenAny(connectTask, timeoutTask) != connectTask)
+        {
+            throw new TimeoutException($"EventStore connect timeout after {connectTimeoutMs} ms.");
+        }
+
+        await connectTask;
+        return connection;
+    }
+
+    private async Task EnsurePersistentSubscriptionGroupExistsAsync(
+        IEventStoreConnection connection,
+        string streamName,
+        string groupName,
+        UserCredentials credentials)
+    {
+        try
+        {
+            // Create once for local demo; ignore when group already exists.
+            var settings = PersistentSubscriptionSettings.Create()
+                .DoNotResolveLinkTos()
+                .StartFromBeginning()
+                .Build();
+
+            await connection.CreatePersistentSubscriptionAsync(streamName, groupName, settings, credentials);
+            _logger.LogInformation("Persistent subscription group created. Stream: {Stream}, Group: {Group}", streamName, groupName);
+        }
+        catch (InvalidOperationException ex) when (ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase))
+        {
+            _logger.LogDebug("Persistent subscription group already exists. Stream: {Stream}, Group: {Group}", streamName, groupName);
+        }
+    }
+
+    private static UserCredentials CreateUserCredentials(string connectionString)
+    {
+        var eventStoreUri = new Uri(connectionString);
+        var userInfo = eventStoreUri.UserInfo?.Split(':', 2);
+        var userName = userInfo is { Length: > 0 } && !string.IsNullOrWhiteSpace(userInfo[0])
+            ? Uri.UnescapeDataString(userInfo[0])
+            : "admin";
+        var password = userInfo is { Length: > 1 }
+            ? Uri.UnescapeDataString(userInfo[1])
+            : "changeit";
+
+        return new UserCredentials(userName, password);
+    }
+
+    private async Task HandleEventAsync(
+        EventStorePersistentSubscriptionBase subscription,
+        ResolvedEvent resolvedEvent,
+        int maxRetryBeforePark,
+        string transientFailureDomain,
+        int transientFailureCount)
+    {
+        var eventKey = $"{resolvedEvent.Event.EventStreamId}:{resolvedEvent.Event.EventNumber}";
+        var currentAttempt = _retryAttempts.TryGetValue(eventKey, out var attemptValue) ? attemptValue + 1 : 1;
+
+        try
+        {
+            // Parse and validate event payload as a real consumer would do before projecting/processing.
+            var payload = Encoding.UTF8.GetString(resolvedEvent.Event.Data);
+            var input = ExtractProjectionInput(resolvedEvent.Event.EventType, payload);
+            ValidateInput(input);
+
+            // Simulate transient downstream dependency failure (e.g. DB/API timeout) for controlled demo.
+            SimulateTransientDependency(input.Email, transientFailureDomain, transientFailureCount, currentAttempt);
+
+            // Successful processing path: clear retry tracking then acknowledge.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Acknowledge(resolvedEvent);
+            _logger.LogInformation(
+                "Message acknowledged. EventType: {EventType}, EventNumber: {EventNumber}, CustomerId: {CustomerId}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber,
+                input.CustomerId);
+
+            await Task.CompletedTask;
+        }
+        catch (PermanentProcessingException ex)
+        {
+            // Permanent failures are parked immediately as poison messages.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Fail(resolvedEvent, PersistentSubscriptionNakEventAction.Park, ex.Message);
+            _logger.LogWarning(
+                ex,
+                "Message parked due to permanent failure. EventType: {EventType}, EventNumber: {EventNumber}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber);
+        }
+        catch (JsonException ex)
+        {
+            // Malformed payload is also a poison message and should be parked directly.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Fail(resolvedEvent, PersistentSubscriptionNakEventAction.Park, "Malformed payload");
+            _logger.LogWarning(
+                ex,
+                "Message parked due to malformed payload. EventType: {EventType}, EventNumber: {EventNumber}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber);
+        }
+        catch (Exception ex)
+        {
+            // Transient failures are retried, then parked if max retry threshold is reached.
+            _retryAttempts[eventKey] = currentAttempt;
+
+            if (currentAttempt >= maxRetryBeforePark)
+            {
+                _retryAttempts.TryRemove(eventKey, out _);
+                subscription.Fail(resolvedEvent, PersistentSubscriptionNakEventAction.Park, $"Max retry reached: {ex.Message}");
+                _logger.LogWarning(
+                    ex,
+                    "Message parked after max retries. EventType: {EventType}, EventNumber: {EventNumber}, Attempts: {Attempts}",
+                    resolvedEvent.Event.EventType,
+                    resolvedEvent.Event.EventNumber,
+                    currentAttempt);
+                return;
+            }
+
+            subscription.Fail(resolvedEvent, PersistentSubscriptionNakEventAction.Retry, ex.Message);
+            _logger.LogWarning(
+                ex,
+                "Message retry requested. EventType: {EventType}, EventNumber: {EventNumber}, Attempt: {Attempt}/{MaxRetry}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber,
+                currentAttempt,
+                maxRetryBeforePark);
+        }
+    }
+
+    private static CustomerProjectionInput ExtractProjectionInput(string eventType, string payload)
+    {
+        if (eventType == nameof(CustomerCreated))
+        {
+            var created = JsonSerializer.Deserialize<CustomerCreated>(payload)
+                ?? throw new JsonException("CustomerCreated payload is invalid.");
+
+            return new CustomerProjectionInput(created.CustomerId, created.Name, created.Email);
+        }
+
+        if (eventType == nameof(CustomerUpdated))
+        {
+            var updated = JsonSerializer.Deserialize<CustomerUpdated>(payload)
+                ?? throw new JsonException("CustomerUpdated payload is invalid.");
+
+            return new CustomerProjectionInput(updated.CustomerId, updated.Name, updated.Email);
+        }
+
+        throw new PermanentProcessingException($"Unsupported event type: {eventType}");
+    }
+
+    private static void ValidateInput(CustomerProjectionInput input)
+    {
+        // Typical permanent validation failures in production should be parked immediately.
+        if (input.CustomerId == Guid.Empty)
+        {
+            throw new PermanentProcessingException("CustomerId is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(input.Name))
+        {
+            throw new PermanentProcessingException("Name is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(input.Email))
+        {
+            throw new PermanentProcessingException("Email is required.");
+        }
+
+        try
+        {
+            _ = new MailAddress(input.Email);
+        }
+        catch
+        {
+            throw new PermanentProcessingException("Email format is invalid.");
+        }
+    }
+
+    private static void SimulateTransientDependency(string email, string transientFailureDomain, int transientFailureCount, int currentAttempt)
+    {
+        // Realistic demo hook: specific domain mimics unstable downstream dependency for first N attempts.
+        if (email.EndsWith($"@{transientFailureDomain}", StringComparison.OrdinalIgnoreCase)
+            && currentAttempt <= transientFailureCount)
+        {
+            throw new TimeoutException("Transient downstream timeout while processing projection.");
+        }
+    }
+
+    private sealed record CustomerProjectionInput(Guid CustomerId, string Name, string Email);
+
+    private sealed class PermanentProcessingException : Exception
+    {
+        public PermanentProcessingException(string message) : base(message)
+        {
+        }
+    }
+}

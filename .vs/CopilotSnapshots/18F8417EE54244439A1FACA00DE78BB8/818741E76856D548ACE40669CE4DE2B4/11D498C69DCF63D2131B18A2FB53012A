@@ -1,0 +1,269 @@
+﻿using System.Collections.Concurrent;
+using System.Net.Mail;
+using System.Text;
+using System.Text.Json;
+using EventStore.Client;
+using Grpc.Core;
+using SharedModels;
+
+namespace ServiceB.Workers;
+
+public class EventStorePersistentSubscriptionDemoWorker : BackgroundService
+{
+    private readonly IConfiguration _configuration;
+    private readonly ILogger<EventStorePersistentSubscriptionDemoWorker> _logger;
+    private readonly ConcurrentDictionary<string, int> _retryAttempts = new();
+    private EventStorePersistentSubscriptionsClient? _persistentSubscriptionsClient;
+
+    public EventStorePersistentSubscriptionDemoWorker(
+        IConfiguration configuration,
+        ILogger<EventStorePersistentSubscriptionDemoWorker> logger)
+    {
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        var eventStoreSection = _configuration.GetSection("EventStore");
+        var connectionString = eventStoreSection["ConnectionString"] ?? "esdb://admin:changeit@localhost:2113?tls=false";
+        var retryDelayMs = eventStoreSection.GetValue<int?>("RetryDelayMs") ?? 1000;
+
+        // Use modern EventStoreDB gRPC clients so worker runs against latest EventStoreDB images.
+        var settings = EventStoreClientSettings.Create(connectionString);
+        _persistentSubscriptionsClient = new EventStorePersistentSubscriptionsClient(settings);
+
+        var demoSection = _configuration.GetSection("DemoPersistentSubscription");
+        var streamName = demoSection["Stream"] ?? "customers";
+        var groupName = demoSection["GroupName"] ?? "demo-parked";
+        var autoCreateGroup = demoSection.GetValue<bool?>("AutoCreateGroup") ?? true;
+        var maxRetryBeforePark = demoSection.GetValue<int?>("MaxRetryBeforePark") ?? 5;
+        var transientFailureDomain = demoSection["TransientFailureDomain"] ?? "transient.local";
+        var transientFailureCount = demoSection.GetValue<int?>("TransientFailureCount") ?? 2;
+
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try
+            {
+                // Ensure demo subscription group exists to avoid manual setup errors.
+                if (autoCreateGroup)
+                {
+                    await EnsurePersistentSubscriptionGroupExistsAsync(streamName, groupName, stoppingToken);
+                }
+
+                var droppedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                // Connect to an existing persistent subscription group (created in EventStoreDB UI or auto-created here).
+                await _persistentSubscriptionsClient.SubscribeToStreamAsync(
+                    streamName,
+                    groupName,
+                    async (subscription, resolvedEvent, retryCount, ct) =>
+                    {
+                        await HandleEventAsync(subscription, resolvedEvent, maxRetryBeforePark, transientFailureDomain, transientFailureCount, ct);
+                    },
+                    (subscription, reason, exception) =>
+                    {
+                        _logger.LogWarning(exception, "Persistent subscription dropped. Stream: {Stream}, Group: {Group}, Reason: {Reason}", streamName, groupName, reason);
+                        droppedTcs.TrySetResult();
+                    },
+                    autoAck: false,
+                    cancellationToken: stoppingToken);
+
+                _logger.LogInformation(
+                    "Persistent subscription connected. Stream: {Stream}, Group: {Group}, MaxRetryBeforePark: {MaxRetryBeforePark}, TransientFailureDomain: {TransientFailureDomain}",
+                    streamName,
+                    groupName,
+                    maxRetryBeforePark,
+                    transientFailureDomain);
+
+                // Keep running until cancellation or subscription drop, then reconnect automatically.
+                await Task.WhenAny(droppedTcs.Task, Task.Delay(System.Threading.Timeout.Infinite, stoppingToken));
+            }
+            catch (PersistentSubscriptionNotFoundException ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Persistent subscription group not found. Stream: {Stream}, Group: {Group}. Create it in EventStoreDB UI or enable DemoPersistentSubscription:AutoCreateGroup.",
+                    streamName,
+                    groupName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Persistent subscription connection failed. Retrying in {RetryDelayMs} ms", retryDelayMs);
+            }
+
+            if (!stoppingToken.IsCancellationRequested)
+            {
+                await Task.Delay(retryDelayMs, stoppingToken);
+            }
+        }
+    }
+
+    private async Task EnsurePersistentSubscriptionGroupExistsAsync(
+        string streamName,
+        string groupName,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var settings = new PersistentSubscriptionSettings(startFrom: StreamPosition.Start);
+            await _persistentSubscriptionsClient!.CreateAsync(streamName, groupName, settings, cancellationToken: cancellationToken);
+            _logger.LogInformation("Persistent subscription group created. Stream: {Stream}, Group: {Group}", streamName, groupName);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.AlreadyExists)
+        {
+            _logger.LogDebug("Persistent subscription group already exists. Stream: {Stream}, Group: {Group}", streamName, groupName);
+        }
+    }
+
+    private async Task HandleEventAsync(
+        PersistentSubscription subscription,
+        ResolvedEvent resolvedEvent,
+        int maxRetryBeforePark,
+        string transientFailureDomain,
+        int transientFailureCount,
+        CancellationToken cancellationToken)
+    {
+        var eventKey = $"{resolvedEvent.Event.EventStreamId}:{resolvedEvent.Event.EventNumber.ToUInt64()}";
+        var currentAttempt = _retryAttempts.TryGetValue(eventKey, out var attemptValue) ? attemptValue + 1 : 1;
+
+        try
+        {
+            // Parse and validate event payload as a real consumer would do before projecting/processing.
+            var payload = Encoding.UTF8.GetString(resolvedEvent.Event.Data.Span);
+            var input = ExtractProjectionInput(resolvedEvent.Event.EventType, payload);
+            ValidateInput(input);
+
+            // Simulate transient downstream dependency failure (e.g. DB/API timeout) for controlled demo.
+            SimulateTransientDependency(input.Email, transientFailureDomain, transientFailureCount, currentAttempt);
+
+            // Successful processing path: clear retry tracking then acknowledge.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Ack(resolvedEvent);
+            _logger.LogInformation(
+                "Message acknowledged. EventType: {EventType}, EventNumber: {EventNumber}, CustomerId: {CustomerId}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber,
+                input.CustomerId);
+
+            await Task.CompletedTask;
+        }
+        catch (PermanentProcessingException ex)
+        {
+            // Permanent failures are parked immediately as poison messages.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Nack(PersistentSubscriptionNakEventAction.Park, ex.Message, resolvedEvent);
+            _logger.LogWarning(
+                ex,
+                "Message parked due to permanent failure. EventType: {EventType}, EventNumber: {EventNumber}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber);
+        }
+        catch (JsonException ex)
+        {
+            // Malformed payload is also a poison message and should be parked directly.
+            _retryAttempts.TryRemove(eventKey, out _);
+            subscription.Nack(PersistentSubscriptionNakEventAction.Park, "Malformed payload", resolvedEvent);
+            _logger.LogWarning(
+                ex,
+                "Message parked due to malformed payload. EventType: {EventType}, EventNumber: {EventNumber}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber);
+        }
+        catch (Exception ex)
+        {
+            // Transient failures are retried, then parked if max retry threshold is reached.
+            _retryAttempts[eventKey] = currentAttempt;
+
+            if (currentAttempt >= maxRetryBeforePark)
+            {
+                _retryAttempts.TryRemove(eventKey, out _);
+                subscription.Nack(PersistentSubscriptionNakEventAction.Park, $"Max retry reached: {ex.Message}", resolvedEvent);
+                _logger.LogWarning(
+                    ex,
+                    "Message parked after max retries. EventType: {EventType}, EventNumber: {EventNumber}, Attempts: {Attempts}",
+                    resolvedEvent.Event.EventType,
+                    resolvedEvent.Event.EventNumber,
+                    currentAttempt);
+                return;
+            }
+
+            subscription.Nack(PersistentSubscriptionNakEventAction.Retry, ex.Message, resolvedEvent);
+            _logger.LogWarning(
+                ex,
+                "Message retry requested. EventType: {EventType}, EventNumber: {EventNumber}, Attempt: {Attempt}/{MaxRetry}",
+                resolvedEvent.Event.EventType,
+                resolvedEvent.Event.EventNumber,
+                currentAttempt,
+                maxRetryBeforePark);
+        }
+    }
+
+    private static CustomerProjectionInput ExtractProjectionInput(string eventType, string payload)
+    {
+        if (eventType == nameof(CustomerCreated))
+        {
+            var created = JsonSerializer.Deserialize<CustomerCreated>(payload)
+                ?? throw new JsonException("CustomerCreated payload is invalid.");
+
+            return new CustomerProjectionInput(created.CustomerId, created.Name, created.Email);
+        }
+
+        if (eventType == nameof(CustomerUpdated))
+        {
+            var updated = JsonSerializer.Deserialize<CustomerUpdated>(payload)
+                ?? throw new JsonException("CustomerUpdated payload is invalid.");
+
+            return new CustomerProjectionInput(updated.CustomerId, updated.Name, updated.Email);
+        }
+
+        throw new PermanentProcessingException($"Unsupported event type: {eventType}");
+    }
+
+    private static void ValidateInput(CustomerProjectionInput input)
+    {
+        // Typical permanent validation failures in production should be parked immediately.
+        if (input.CustomerId == Guid.Empty)
+        {
+            throw new PermanentProcessingException("CustomerId is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(input.Name))
+        {
+            throw new PermanentProcessingException("Name is required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(input.Email))
+        {
+            throw new PermanentProcessingException("Email is required.");
+        }
+
+        try
+        {
+            _ = new MailAddress(input.Email);
+        }
+        catch
+        {
+            throw new PermanentProcessingException("Email format is invalid.");
+        }
+    }
+
+    private static void SimulateTransientDependency(string email, string transientFailureDomain, int transientFailureCount, int currentAttempt)
+    {
+        // Realistic demo hook: specific domain mimics unstable downstream dependency for first N attempts.
+        if (email.EndsWith($"@{transientFailureDomain}", StringComparison.OrdinalIgnoreCase)
+            && currentAttempt <= transientFailureCount)
+        {
+            throw new TimeoutException("Transient downstream timeout while processing projection.");
+        }
+    }
+
+    private sealed record CustomerProjectionInput(Guid CustomerId, string Name, string Email);
+
+    private sealed class PermanentProcessingException : Exception
+    {
+        public PermanentProcessingException(string message) : base(message)
+        {
+        }
+    }
+}

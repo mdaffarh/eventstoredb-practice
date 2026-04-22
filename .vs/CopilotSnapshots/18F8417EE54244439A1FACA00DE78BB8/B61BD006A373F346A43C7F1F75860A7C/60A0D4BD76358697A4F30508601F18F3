@@ -1,0 +1,17 @@
+﻿{
+  "DemoPersistentSubscription": {
+    "Enabled": true,
+    "Stream": "customers",
+    "GroupName": "demo-parked",
+    "AutoCreateGroup": true,
+    "MaxRetryBeforePark": 5,
+    "TransientFailureDomain": "transient.local",
+    "TransientFailureCount": 2
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.Hosting.Lifetime": "Information"
+    }
+  }
+}

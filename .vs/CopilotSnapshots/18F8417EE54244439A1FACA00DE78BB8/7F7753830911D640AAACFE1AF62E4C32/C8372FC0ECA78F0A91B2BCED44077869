@@ -1,0 +1,12 @@
+﻿namespace ServiceB.Data;
+
+public class PersistentSubCustomer
+{
+    public long Id { get; set; }
+    public Guid CustomerId { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Email { get; set; } = string.Empty;
+    public string LastEventType { get; set; } = string.Empty;
+    public long LastEventNumber { get; set; }
+    public DateTime UpdatedAtUtc { get; set; }
+}

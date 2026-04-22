@@ -24,8 +24,11 @@ builder.Services.AddDbContext<AppDbContext>(options =>
 // EventStoreDB access is handled inside `CustomerEventStore`.
 builder.Services.AddScoped<CustomerEventStore>();
 
-builder.Services.AddHostedService<CustomerConsumerA>();
-builder.Services.AddHostedService<OutboxPublisherA>();
+// Best-practice projection path: build read model from EventStore persistent subscription.
+if (builder.Configuration.GetValue<bool?>("EventStoreReadModel:Enabled") ?? true)
+{
+    builder.Services.AddHostedService<EventStoreReadModelProjectionWorker>();
+}
 
 // add AddSwaggerGen from Swashbuckle
 builder.Services.AddSwaggerGen(options =>
@@ -39,34 +42,12 @@ builder.Services.AddSwaggerGen(options =>
 
 var app = builder.Build();
 
-// Ensure database/table exists so API can write to outbox on first request.
+// Ensure database schema exists before API and projection worker start processing.
 using (var scope = app.Services.CreateScope())
 {
     var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.EnsureCreated();
-
-    // Ensure `OutboxMessages` exists for existing databases created before outbox was introduced.
-    db.Database.ExecuteSqlRaw(@"
-IF OBJECT_ID(N'[OutboxMessages]', N'U') IS NULL
-BEGIN
-    CREATE TABLE [OutboxMessages] (
-        [Id] BIGINT IDENTITY(1,1) NOT NULL,
-        [EventType] NVARCHAR(MAX) NOT NULL,
-        [Payload] NVARCHAR(MAX) NOT NULL,
-        [CreatedAt] DATETIME2 NOT NULL,
-        [ProcessedAt] DATETIME2 NULL,
-        [LastError] NVARCHAR(MAX) NULL,
-        CONSTRAINT [PK_OutboxMessages] PRIMARY KEY ([Id])
-    );
-END");
-
-    // Ensure stable identifier column exists for create/update projections.
-    db.Database.ExecuteSqlRaw(@"
-IF COL_LENGTH('Customers', 'CustomerId') IS NULL
-BEGIN
-    ALTER TABLE [Customers]
-    ADD [CustomerId] UNIQUEIDENTIFIER NOT NULL CONSTRAINT [DF_Customers_CustomerId] DEFAULT NEWID();
-END");
+    // Apply EF Core migrations instead of using raw SQL schema patches.
+    db.Database.Migrate();
 }
 
 // configure middleware

@@ -1,0 +1,15 @@
+﻿{
+  "DemoPersistentSubscription": {
+    "Enabled": true,
+    "Stream": "customers",
+    "GroupName": "demo-parked",
+    "ParkWhenName": "PARK_ME",
+    "ParkModeEnabled": true
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.Hosting.Lifetime": "Information"
+    }
+  }
+}

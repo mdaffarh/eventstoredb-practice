@@ -11,6 +11,7 @@ public class AppDbContext : DbContext
 
     // using shared models
     public DbSet<CustomerCreated> Customers => Set<CustomerCreated>();
+    public DbSet<ProcessedMessage> ProcessedMessages => Set<ProcessedMessage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -20,6 +21,16 @@ public class AppDbContext : DbContext
         {
             // Unique stable id for cross-service update matching.
             entity.HasIndex(x => x.CustomerId).IsUnique();
+        });
+
+        modelBuilder.Entity<ProcessedMessage>(entity =>
+        {
+            entity.ToTable("ProcessedMessages");
+            entity.HasKey(x => x.Id);
+            // Unique EventId enforces idempotency at database level.
+            entity.HasIndex(x => x.EventId).IsUnique();
+            entity.Property(x => x.EventId).IsRequired();
+            entity.Property(x => x.ProcessedAtUtc).IsRequired();
         });
     }
 }

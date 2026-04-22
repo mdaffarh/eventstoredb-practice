@@ -1,0 +1,15 @@
+﻿{
+  "EventStoreReadModel": {
+    "Enabled": true,
+    "Stream": "$ce-customers",
+    "GroupName": "serviceb-customers-readmodel",
+    "AutoCreateGroup": true,
+    "MaxRetryBeforePark": 3
+  },
+  "Logging": {
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft.Hosting.Lifetime": "Information"
+    }
+  }
+}
